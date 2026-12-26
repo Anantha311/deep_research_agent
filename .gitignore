@@ -1,5 +1,15 @@
+# Python
 venv/
+.venv/
 __pycache__/
+.pytest_cache/
 
+# Frontend
+node_modules/
+dist/
+
+# Local configuration and data
 .env
-session.db
+.env.local
+*.db
+*.db-journal

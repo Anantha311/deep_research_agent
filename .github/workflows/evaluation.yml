@@ -1,0 +1,76 @@
+name: Evaluation
+
+# Runs the evaluation on every push and adds the result to backend/evaluation/history/.
+# The commit it makes doesn't start another run, because GitHub ignores pushes made with GITHUB_TOKEN.
+# To skip a run, put [skip ci] in the commit message.
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install the backend
+        run: pip install -r requirements.txt
+
+      - name: Run the evaluation
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: |
+          if [ -z "$GEMINI_API_KEY" ] || [ -z "$TAVILY_API_KEY" ]; then
+            echo "::error::Add GEMINI_API_KEY and TAVILY_API_KEY under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          alembic upgrade head
+          python -m evaluation.harness
+
+      - name: Add the result to the history
+        env:
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          results="$(mktemp)"
+          cp evaluation/results.json "$results"
+
+          # If something else was pushed in the meantime, start again from the new tip.
+          for attempt in 1 2 3 4 5; do
+            git fetch origin "$GITHUB_REF_NAME"
+            git reset --hard FETCH_HEAD
+            python -m evaluation.history "$results"
+            git add evaluation/history
+            git commit -m "Add evaluation results for ${GITHUB_SHA::7}"
+            if git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"; then
+              exit 0
+            fi
+            sleep $((attempt * 3))
+          done
+          echo "::error::Couldn't push the evaluation results."
+          exit 1
